@@ -268,6 +268,25 @@ Examples:
           content))
   acp-notification)
 
+(defun agent-shell-cursor--outgoing-request-decorator (request)
+  "Advertise Cursor parameterized model picker support on ACP `initialize'.
+
+Cursor exposes separate model and fast config options (e.g. Composer 2.5
+vs fast) only when the client sets
+`clientCapabilities._meta.parameterizedModelPicker'."
+  (when (equal (map-elt request :method) "initialize")
+    (let ((params (map-elt request :params)))
+      (setf (cdr (assq :params request))
+            (mapcar (lambda (pair)
+                      (if (eq (car pair) 'clientCapabilities)
+                          (cons 'clientCapabilities
+                                (append (map-elt params 'clientCapabilities)
+                                        (list (cons '_meta
+                                                      '((parameterizedModelPicker . t))))))
+                        pair))
+                    params))))
+  request)
+
 (defun agent-shell-cursor-make-agent-config ()
   "Create a Cursor agent configuration.
 
@@ -324,7 +343,8 @@ Uses `agent-shell-cursor-authentication' for authentication configuration."
                                                               (user-error "Please set your `agent-shell-cursor-authentication'"))
                                                             (list (format "CURSOR_AUTH_TOKEN=%s" auth-token)))))
                                                         agent-shell-cursor-environment)
-                                :context-buffer buffer))
+                                :context-buffer buffer
+                                :outgoing-request-decorator #'agent-shell-cursor--outgoing-request-decorator))
 
 (defun agent-shell-cursor--resolve-secret (value)
   "Resolve VALUE to a string.

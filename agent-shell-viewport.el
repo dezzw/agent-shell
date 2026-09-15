@@ -79,6 +79,7 @@
 (declare-function agent-shell-previous-permission-button "agent-shell")
 (declare-function agent-shell-set-session-mode "agent-shell")
 (declare-function agent-shell-set-session-model "agent-shell")
+(declare-function agent-shell-set-session-model-config "agent-shell")
 (declare-function agent-shell-set-session-thought-level "agent-shell")
 (declare-function agent-shell-ui-backward-block "agent-shell")
 (declare-function agent-shell-ui-forward-block "agent-shell")
@@ -1174,6 +1175,24 @@ buffer from the snapshot and switch to edit mode."
            (with-current-buffer viewport-buffer
              (agent-shell-viewport--update-header))))))))
 
+(defun agent-shell-viewport-set-session-model-config ()
+  "Set a model-config option (for example Cursor fast) for the session."
+  (declare (modes agent-shell-viewport-view-mode
+                  agent-shell-viewport-edit-mode))
+  (interactive)
+  (agent-shell-viewport--ensure-buffer)
+  (let* ((shell-buffer (or (agent-shell--current-shell)
+                           (user-error "Not in an agent-shell buffer")))
+         (viewport-buffer (agent-shell-viewport--buffer
+                          :shell-buffer shell-buffer
+                          :existing-only t)))
+    (with-current-buffer shell-buffer
+      (agent-shell-set-session-model-config
+       (lambda ()
+         (when viewport-buffer
+           (with-current-buffer viewport-buffer
+             (agent-shell-viewport--update-header))))))))
+
 (defun agent-shell-viewport-cycle-session-mode ()
   "Cycle through available session modes."
   (declare (modes agent-shell-viewport-view-mode
@@ -1329,6 +1348,7 @@ VIEWPORT-BUFFER is the viewport buffer to check."
     (define-key map (kbd "C-<tab>") #'agent-shell-viewport-cycle-session-mode)
     (define-key map (kbd "C-c C-m") #'agent-shell-viewport-set-session-mode)
     (define-key map (kbd "C-c C-v") #'agent-shell-viewport-set-session-model)
+    (define-key map (kbd "C-c C-f") #'agent-shell-viewport-set-session-model-config)
     (define-key map (kbd "C-c C-t") #'agent-shell-viewport-set-session-thought-level)
     (define-key map (kbd "C-c C-o") #'agent-shell-other-buffer)
     (define-key map (kbd "M-p") #'agent-shell-viewport-previous-history)
@@ -1371,6 +1391,7 @@ VIEWPORT-BUFFER is the viewport buffer to check."
     (define-key map (kbd "c") #'agent-shell-viewport-reply-continue)
     (define-key map (kbd "s") #'agent-shell-viewport-set-session-mode)
     (define-key map (kbd "t") #'agent-shell-viewport-set-session-thought-level)
+    (define-key map (kbd "F") #'agent-shell-viewport-set-session-model-config)
     (define-key map (kbd "o") #'agent-shell-other-buffer)
     (define-key map (kbd "C-c C-o") #'agent-shell-other-buffer)
     (define-key map (kbd "?") #'agent-shell-viewport-help-menu)
@@ -1441,6 +1462,8 @@ VIEWPORT-BUFFER is the viewport buffer to check."
                          (:if-not . agent-shell-viewport--busy-p))
                         ((:function . agent-shell-viewport-set-session-model)
                          (:description . "Set model"))
+                        ((:function . agent-shell-viewport-set-session-model-config)
+                         (:description . "Set model config"))
                         ((:function . agent-shell-viewport-set-session-mode)
                          (:description . "Set mode"))
                         ((:function . agent-shell-viewport-set-session-thought-level)
@@ -1511,6 +1534,8 @@ VIEWPORT-BUFFER is the viewport buffer to check."
                       agent-shell-viewport-edit-mode-map
                       '(((:function . agent-shell-viewport-set-session-model)
                          (:description . "Set model"))
+                        ((:function . agent-shell-viewport-set-session-model-config)
+                         (:description . "Set model config"))
                         ((:function . agent-shell-viewport-set-session-mode)
                          (:description . "Set mode"))
                         ((:function . agent-shell-viewport-set-session-thought-level)
@@ -1626,6 +1651,10 @@ on current major mode."
                           (key-description (where-is-internal
                                             'agent-shell-viewport-set-session-model
                                             keymap t))))
+         (model-config-binding (when keymap
+                                 (key-description (where-is-internal
+                                                   'agent-shell-viewport-set-session-model-config
+                                                   keymap t))))
          (mode-binding (when keymap
                          (key-description (where-is-internal
                                            'agent-shell-viewport-set-session-mode
@@ -1641,6 +1670,7 @@ on current major mode."
                                                     :status status
                                                     :key-hints key-hints
                                                     :menu-keys `((:model . ,model-binding)
+                                                                 (:model-config . ,model-config-binding)
                                                                  (:mode . ,mode-binding)
                                                                  (:thought-level . ,thought-level-binding))))))
       (setq-local header-line-format header))))
