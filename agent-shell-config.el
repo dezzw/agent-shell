@@ -229,21 +229,27 @@ options, both categorized as \"thought_level\":
 (defun agent-shell--more-config-options (state)
   "Return selectable config options in STATE lacking their own header segment.
 
-The header shows the model, thought level and session mode.  Every
-other selectable option, whatever its category, is returned, including
-a second option sharing one of those categories (e.g. Cline's
-`provider', tagged \"model\").
+The header shows the model, model config options (see
+`agent-shell--model-config-options'), thought level and session mode.
+Every other selectable option, whatever its category, is returned,
+including a second option sharing one of those categories (e.g.
+Cline's `provider', tagged \"model\").
 
 For example, with model, provider, effort and speed options:
 
   (agent-shell--more-config-options state)
   => \\='(((:id . \"provider\") (:category . \"model\") ...)
-       ((:id . \"fast-mode\") (:category . \"model_config\") ...))"
+       ((:id . \"speed\") ...))"
   (let ((shown (seq-keep (lambda (category)
                            (agent-shell--config-option-by-category state category))
-                         '("model" "thought_level" "mode"))))
+                         '("model" "thought_level" "mode")))
+        ;; Model config options have their own header segments.
+        (model-config-ids (mapcar (lambda (option)
+                                    (map-elt option :id))
+                                  (agent-shell--model-config-options state))))
     (seq-remove (lambda (option)
-                  (memq option shown))
+                  (or (memq option shown)
+                      (member (map-elt option :id) model-config-ids)))
                 (agent-shell--select-config-options state))))
 
 (defun agent-shell--config-option-value-name (option value)
@@ -366,6 +372,41 @@ Each value is an alist with :value, :name, optional :description where
 :value is the agent value and :name is a human-readable name."
   (map-elt (agent-shell--config-option-by-category state "thought_level")
            :options))
+
+(defun agent-shell--model-config-options (state)
+  "Return select config options that belong beside the model picker.
+
+Includes options with ACP category \"model_config\"
+(https://agentclientprotocol.com/rfds/model-config-category).  Also
+includes an uncategorized select option with id \"fast\" (Cursor's
+parameterized Composer fast toggle) when it is not already listed.
+
+For example, against Cursor advertising separate model and fast options:
+
+  (agent-shell--model-config-options state)
+  => \\='(((:id . \"fast\") (:type . \"select\") ...))"
+  (let* ((options (agent-shell--config-options state))
+         (categorized (seq-filter (lambda (option)
+                                    (and (equal (map-elt option :category) "model_config")
+                                         (equal (map-elt option :type) "select")))
+                                  options))
+         (fast (agent-shell--config-option-get :state state :id "fast")))
+    (if (and fast
+             (equal (map-elt fast :type) "select")
+             (null (map-elt fast :category)))
+        (append categorized (list fast))
+      categorized)))
+
+(defun agent-shell--model-config-option-by-id (state config-id)
+  "Return the model-config option in STATE whose id is CONFIG-ID, or nil."
+  (seq-find (lambda (option)
+              (equal config-id (map-elt option :id)))
+            (agent-shell--model-config-options state)))
+
+(defun agent-shell--model-config-current-name (option)
+  "Return display name for OPTION's current value, or nil."
+  (when-let* ((current (map-elt option :current-value)))
+    (agent-shell--config-option-value-name option current)))
 
 ;;; Formatting
 

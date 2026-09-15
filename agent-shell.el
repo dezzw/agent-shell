@@ -544,20 +544,30 @@ Sources are checked in order until one returns non-nil."
 (cl-defun agent-shell--make-acp-client (&key command
                                              command-params
                                              environment-variables
-                                             context-buffer)
+                                             context-buffer
+                                             outgoing-request-decorator)
   "Create an ACP client.
 
 COMMAND, COMMAND-PARAMS, ENVIRONMENT-VARIABLES, and CONTEXT-BUFFER are
-passed through to `acp-make-client'."
+passed through to `acp-make-client'.
+
+OUTGOING-REQUEST-DECORATOR, when non-nil, is an agent-specific decorator
+applied before the user-configured one held in CONTEXT-BUFFER's state."
   (let* ((full-command (append (list command) command-params))
-         (wrapped-command (agent-shell--build-command-for-execution full-command)))
+         (wrapped-command (agent-shell--build-command-for-execution full-command))
+         (user-decorator (when context-buffer
+                           (map-elt (buffer-local-value 'agent-shell--state context-buffer)
+                                    :outgoing-request-decorator))))
     (acp-make-client :command (car wrapped-command)
                      :command-params (cdr wrapped-command)
                      :environment-variables environment-variables
                      :context-buffer context-buffer
-                     :outgoing-request-decorator (when context-buffer
-                                                   (map-elt (buffer-local-value 'agent-shell--state context-buffer)
-                                                            :outgoing-request-decorator)))))
+                     :outgoing-request-decorator
+                     (if (and outgoing-request-decorator user-decorator)
+                         (lambda (request)
+                           (funcall user-decorator
+                                    (funcall outgoing-request-decorator request)))
+                       (or outgoing-request-decorator user-decorator)))))
 
 (defcustom agent-shell-text-file-capabilities t
   "Whether agents are initialized with read/write text file capabilities.
@@ -6870,6 +6880,7 @@ defaulting to the frame width."
     (:icon-name . ,(map-nested-elt state '(:agent-config :icon-name)))
     (:model-id . ,(map-nested-elt state '(:session :model-id)))
     (:model-name . ,(agent-shell-get-model-name state))
+    (:model-config-segments . ,(agent-shell--model-config-header-segments state))
     (:thought-level-id . ,(agent-shell--current-thought-level-id state))
     (:thought-level-name . ,(agent-shell-get-thought-level-name state))
     (:mode-id . ,(map-nested-elt state '(:session :mode-id)))
@@ -6922,6 +6933,7 @@ KEY-HINTS is a list of alists defining the key hint row to display, each with:
 MENU-KEYS is an alist mapping each clickable label to the key description
 string shown in its help-echo tooltip, each with:
   :model         - Key that opens the model menu
+  :model-config  - Key that opens the model config menu
   :mode          - Key that opens the session mode menu
   :thought-level - Key that opens the thought level menu"
   (unless state
@@ -7010,6 +7022,7 @@ keeps entries fresh."
   (let* ((key-hints (map-elt header-model :key-hints))
          (menu-keys (map-elt header-model :menu-keys))
          (model-binding (map-elt menu-keys :model))
+         (model-config-binding (map-elt menu-keys :model-config))
          (mode-binding (map-elt menu-keys :mode))
          (thought-level-binding (map-elt menu-keys :thought-level))
          (help-hint (seq-find (lambda (b)
@@ -7020,7 +7033,7 @@ keeps entries fresh."
                                            'face 'agent-shell-key-binding)
                                " "
                                (map-elt help-hint :description))))
-         (text-header (format " %s%s%s%s%s%s ➤ %s%s%s%s%s%s"
+         (text-header (format " %s%s%s%s%s%s%s ➤ %s%s%s%s%s%s"
                               (cond
                                ((and (map-elt header-model :position)
                                      (map-elt header-model :status))
@@ -7048,6 +7061,8 @@ keeps entries fresh."
                                                                                      (agent-shell--mode-line-model-menu))
                                                                          map)))
                                 "")
+                              (agent-shell--format-model-config-header-segments
+                               header-model :binding model-config-binding :mouse-key 'header-line)
                               (if (map-elt header-model :thought-level-name)
                                   (concat " ➤ " (propertize (map-elt header-model :thought-level-name)
                                                             'font-lock-face 'agent-shell-thought-level
@@ -7167,6 +7182,21 @@ keeps entries fresh."
                                                               `((fill . ,(agent-shell--svg-fill-color 'agent-shell-model))
                                                                 (dx . "8"))
                                                               (map-elt header-model :model-name))))
+                                ;; Model config params (optional, e.g. Cursor fast)
+                                (seq-do
+                                 (lambda (segment)
+                                   (when (map-elt segment :current-name)
+                                     (dom-append-child text-node
+                                                       (dom-node 'tspan
+                                                                 `((fill . ,(agent-shell--svg-fill-color 'default))
+                                                                   (dx . "8"))
+                                                                 "➤"))
+                                     (dom-append-child text-node
+                                                       (dom-node 'tspan
+                                                                 `((fill . ,(agent-shell--svg-fill-color 'agent-shell-thought-level))
+                                                                   (dx . "8"))
+                                                                 (map-elt segment :current-name)))))
+                                 (map-elt header-model :model-config-segments))
                                 ;; Thought level (optional)
                                 (when (map-elt header-model :thought-level-id)
                                   (dom-append-child text-node
@@ -7371,6 +7401,9 @@ everything and clear the render cache."
                   :menu-keys `((:model . ,(key-description (where-is-internal
                                                             'agent-shell-set-session-model
                                                             agent-shell-mode-map t)))
+                               (:model-config . ,(key-description (where-is-internal
+                                                                   'agent-shell-set-session-model-config
+                                                                   agent-shell-mode-map t)))
                                (:mode . ,(key-description (where-is-internal
                                                            'agent-shell-set-session-mode
                                                            agent-shell-mode-map t)))
@@ -7764,14 +7797,37 @@ SUBSCRIPTION is a token returned by `agent-shell-subscribe-to'."
 (defvar agent-shell--system-sleep-load-attempted nil
   "Non-nil after attempting to load the optional `system-sleep' library.")
 
+(defvar agent-shell--system-sleep-unavailable nil
+  "Non-nil when sleep inhibit failed or a block call is in progress.
+
+Set for the duration of `system-sleep-block-sleep' so reentrant events
+(D-Bus waits process incoming ACP output) do not nest another call.
+Left set after a failed attempt so later events do not retry.")
+
 (defun agent-shell--system-sleep-available-p ()
   "Return non-nil when the optional `system-sleep' API is available.
-Attempt to load the library at most once when its API is not already defined."
-  (or (fboundp 'system-sleep-block-sleep)
-      (unless agent-shell--system-sleep-load-attempted
-        (setq agent-shell--system-sleep-load-attempted t)
-        (require 'system-sleep nil t)
-        (fboundp 'system-sleep-block-sleep))))
+Attempt to load the library at most once when its API is not already defined.
+Return nil after a failed inhibit attempt so we do not retry."
+  (and (not agent-shell--system-sleep-unavailable)
+       (or (fboundp 'system-sleep-block-sleep)
+           (unless agent-shell--system-sleep-load-attempted
+             (setq agent-shell--system-sleep-load-attempted t)
+             (require 'system-sleep nil t)
+             (fboundp 'system-sleep-block-sleep)))))
+
+(defun agent-shell--system-sleep-error-text (err)
+  "Return a concise description of sleep-inhibit error ERR.
+
+ERR is an error object as received by `condition-case'.
+
+  (dbus-error \"Not a valid D-Bus event\"
+              (dbus-event :system 3 104 \":1.5\" \":1.24\" nil nil
+                          \"org.freedesktop.DBus.Error.AccessDenied\" ...))
+  => \"org.freedesktop.DBus.Error.AccessDenied\""
+  (let ((raw (error-message-string err)))
+    (if (string-match "org\\.freedesktop\\.DBus\\.Error\\.[A-Za-z]+" raw)
+        (match-string 0 raw)
+      raw)))
 
 (defun agent-shell--inhibit-sleep (state)
   "Block system idle sleep for STATE's shell if so configured.
@@ -7785,13 +7841,17 @@ recorded in STATE and released by `agent-shell--uninhibit-sleep'."
               ((agent-shell--system-sleep-available-p)))
     ;; `system-sleep-block-sleep' talks to logind over D-Bus, which can fail
     ;; (e.g. "Permission denied" under WSL where no logind session exists).
-    ;; Degrade gracefully instead of letting the error break event dispatch.
+    ;; Mark unavailable before the call so reentrant events during the D-Bus
+    ;; wait do not nest another inhibit, and so a failure is not retried on
+    ;; every subsequent event.
     ;; Report the failure so the user can set `agent-shell-inhibit-system-sleep'
     ;; to nil to opt out.
+    (setq agent-shell--system-sleep-unavailable t)
     (condition-case err
         (let ((token (system-sleep-block-sleep "agent-shell (agent busy)" t)))
           (cond
            ((consp token)
+            (setq agent-shell--system-sleep-unavailable nil)
             (map-put! state :sleep-token token))
            ;; Some failures (e.g. logind requiring interactive polkit
            ;; authorization) don't signal.  `system-sleep' warns instead
@@ -7800,7 +7860,7 @@ recorded in STATE and released by `agent-shell--uninhibit-sleep'."
             (message "Sleep inhibit unavailable.  Set `agent-shell-inhibit-system-sleep' to nil to disable."))))
       (error
        (message "Sleep inhibit unavailable (%s).  Set `agent-shell-inhibit-system-sleep' to nil to disable."
-                (error-message-string err))))))
+                (agent-shell--system-sleep-error-text err))))))
 
 (defun agent-shell--uninhibit-sleep (state)
   "Release any system sleep block held by STATE's shell."
@@ -7993,7 +8053,7 @@ through to `acp-send-request'."
                                        (map-elt state :active-requests)))
                  (when on-failure
                    (funcall on-failure acp-error raw-message)))
-   :sync sync))
+                 :sync sync))
 
 (cl-defun agent-shell--initiate-handshake (&key shell-buffer on-initiated)
   "Initiate ACP handshake with SHELL-BUFFER.
@@ -8241,6 +8301,24 @@ Call ON-SUCCESS on success, or ON-FAILURE on error."
     ;; In contrast to model and mode, there is no dedicated request type to change the
     ;; thought level, so it is not a config option, it cannot be changed
     (user-error "Agent does not advertise a thought level option for this session")))
+
+(cl-defun agent-shell--config-option-set-model-config (&key config-id value on-success on-failure)
+  "Set model-config option CONFIG-ID to VALUE.
+Call ON-SUCCESS on success, or ON-FAILURE on error."
+  (if-let* ((option (agent-shell--model-config-option-by-id
+                     (agent-shell--state) config-id)))
+      (agent-shell--set-session-config-option
+       :config-id config-id
+       :value value
+       :on-success (lambda ()
+                     (message "%s: %s"
+                              (or (map-elt option :name) config-id)
+                              (agent-shell--config-option-value-name option value))
+                     (when on-success
+                       (funcall on-success)))
+       :on-failure on-failure)
+    (user-error "Agent does not advertise model config option %s for this session"
+                config-id)))
 
 (cl-defun agent-shell--set-default-model (&key model-id on-model-changed)
   "Set default model to MODEL-ID.
@@ -12088,6 +12166,47 @@ Prefers config option data when available."
               (current (map-elt option :current-value)))
     (agent-shell--config-option-value-name option current)))
 
+(defun agent-shell--model-config-header-segments (state)
+  "Return header segments for model-config options in STATE.
+
+Each segment is an alist with :id, :name, :current-value, and
+:current-name for display beside the model."
+  (mapcar (lambda (option)
+            `((:id . ,(map-elt option :id))
+              (:name . ,(map-elt option :name))
+              (:current-value . ,(map-elt option :current-value))
+              (:current-name . ,(agent-shell--model-config-current-name option))))
+          (agent-shell--model-config-options state)))
+
+(cl-defun agent-shell--format-model-config-header-segments (header-model &key binding mouse-key)
+  "Format model-config segments from HEADER-MODEL for text header/mode-line.
+
+BINDING is an optional key description for help-echo.  MOUSE-KEY is the
+event prefix symbol (`header-line' or `mode-line')."
+  (mapconcat
+   (lambda (segment)
+     (or (when-let* ((current-name (map-elt segment :current-name))
+                     (config-id (map-elt segment :id)))
+           (concat " ➤ " (propertize current-name
+                                     'font-lock-face 'agent-shell-thought-level
+                                     'face 'agent-shell-thought-level
+                                     'help-echo (concat "Open "
+                                                        (or (map-elt segment :name) "model config")
+                                                        " menu"
+                                                        (when binding
+                                                          (concat " "
+                                                                  (propertize binding 'face 'agent-shell-key-binding))))
+                                     'mouse-face 'mode-line-highlight
+                                     'local-map (let ((map (make-sparse-keymap)))
+                                                  (define-key map (vector mouse-key 'down-mouse-1) #'ignore)
+                                                  (define-key map (vector mouse-key 'mouse-1)
+                                                              (agent-shell--mode-line-model-config-menu
+                                                               :config-id config-id))
+                                                  map))))
+         ""))
+   (map-elt header-model :model-config-segments)
+   ""))
+
 (defun agent-shell--busy-indicator-frame ()
   "Return busy frame string or nil if not busy."
   (when-let* ((agent-shell-show-busy-indicator)
@@ -12264,23 +12383,54 @@ for example \"Speed (Ultrafast)\"."
 
 Clicking the \"(+N)\" count after the text header settings shows this popup."
   (agent-shell--mode-line-more-menu-items (make-sparse-keymap "More")))
+(cl-defun agent-shell--mode-line-model-config-menu (&key config-id)
+  "Build a menu keymap for model-config option CONFIG-ID."
+  (let* ((state (agent-shell--state))
+         (option (agent-shell--model-config-option-by-id state config-id))
+         (menu (make-sparse-keymap (or (map-elt option :name) "Model config")))
+         (shell-buffer (agent-shell--shell-buffer))
+         (current-value (map-elt option :current-value)))
+    (seq-do
+     (lambda (value)
+       (define-key menu (vector (intern (concat "model-config-" config-id "-"
+                                                (map-elt value :value))))
+                   `(menu-item ,(map-elt value :name)
+                               (lambda () (interactive)
+                                 (with-current-buffer ,shell-buffer
+                                   (agent-shell--config-option-set-model-config
+                                    :config-id ,config-id
+                                    :value ,(map-elt value :value))))
+                               :button (:toggle . ,(equal (map-elt value :value)
+                                                          current-value)))))
+     (reverse (map-elt option :options)))
+    menu))
 
 (defun agent-shell--mode-line-combined-menu ()
   "Build a combined menu keymap exposing all session settings.
 
 The graphical SVG header renders as a single image, so clicks cannot
 target individual segments.  Clicking anywhere on it pops up this menu,
-which groups the per-segment menus (LLM model, thought level, session
-mode) into submenus, followed by the remaining session options."
-  (let ((menu (agent-shell--mode-line-more-menu-items
-               (make-sparse-keymap "Agent shell"))))
-    (when (agent-shell-get-mode-name (agent-shell--state))
+which groups the per-segment menus (LLM model, model config, thought
+level, session mode) into submenus, followed by the remaining session
+options."
+  (let* ((state (agent-shell--state))
+         (menu (agent-shell--mode-line-more-menu-items
+                (make-sparse-keymap "Agent shell"))))
+    (when (agent-shell-get-mode-name state)
       (define-key menu [mode]
                   `(menu-item "Session mode" ,(agent-shell--mode-line-mode-menu))))
-    (when (agent-shell-get-thought-level-name (agent-shell--state))
+    (when (agent-shell-get-thought-level-name state)
       (define-key menu [thought-level]
                   `(menu-item "Thought level" ,(agent-shell--mode-line-thought-level-menu))))
-    (when (agent-shell-get-model-name (agent-shell--state))
+    (seq-do
+     (lambda (option)
+       (let ((config-id (map-elt option :id)))
+         (define-key menu (vector (intern (concat "model-config-" config-id)))
+                     `(menu-item ,(or (map-elt option :name) config-id)
+                                 ,(agent-shell--mode-line-model-config-menu
+                                   :config-id config-id)))))
+     (reverse (agent-shell--model-config-options state)))
+    (when (agent-shell-get-model-name state)
       (define-key menu [model]
                   `(menu-item "LLM model" ,(agent-shell--mode-line-model-menu))))
     menu))
@@ -12317,6 +12467,13 @@ Shows \" ⧉\" when a command prefix is used."
                                                    (define-key map [mode-line mouse-1]
                                                                (agent-shell--mode-line-model-menu))
                                                    map))))
+            (agent-shell--format-model-config-header-segments
+             `((:model-config-segments . ,(agent-shell--model-config-header-segments
+                                           (agent-shell--state))))
+             :binding (key-description (where-is-internal
+                                        'agent-shell-set-session-model-config
+                                        agent-shell-mode-map t))
+             :mouse-key 'mode-line)
             (when-let* ((thought-level-name (agent-shell-get-thought-level-name (agent-shell--state))))
               (concat " ➤ " (propertize thought-level-name
                                         'face 'agent-shell-thought-level
@@ -12498,6 +12655,59 @@ Optionally, get notified of completion with ON-SUCCESS function."
     (agent-shell--config-option-set-thought-level-id
      :thought-level-id selected-id
      :on-success on-success)))
+
+(defun agent-shell-set-session-model-config (&optional on-success)
+  "Set a model-config option (for example Cursor fast) for the session.
+
+When the agent advertises several model-config options, prompt for which
+option first, then for its value.  Optionally, get notified of completion
+with ON-SUCCESS function."
+  (declare (modes agent-shell-mode))
+  (interactive)
+  (unless (derived-mode-p 'agent-shell-mode)
+    (user-error "Not in an agent-shell buffer"))
+  (unless (map-nested-elt (agent-shell--state) '(:session :id))
+    (user-error "No active session"))
+  (let ((options (agent-shell--model-config-options (agent-shell--state))))
+    (unless options
+      (user-error "Agent does not advertise model config options for this session"))
+    (let* ((option (if (length= options 1)
+                       (car options)
+                     (let* ((option-choices (mapcar (lambda (candidate)
+                                                      (cons (or (map-elt candidate :name)
+                                                                (map-elt candidate :id))
+                                                            candidate))
+                                                    options))
+                            (option-selection
+                             (completing-read "Set model config: "
+                                              (mapcar #'car option-choices)
+                                              nil t)))
+                       (cdr (seq-find (lambda (choice)
+                                        (string= option-selection (car choice)))
+                                      option-choices)))))
+           (config-id (map-elt option :id))
+           (current-value (map-elt option :current-value))
+           (default-name (and current-value
+                              (agent-shell--config-option-value-name option current-value)))
+           (choices (mapcar (lambda (value)
+                              (cons (map-elt value :name)
+                                    (map-elt value :value)))
+                            (map-elt option :options)))
+           (prompt (format "Set %s: " (or (map-elt option :name) config-id)))
+           (selection (completing-read prompt
+                                       (mapcar #'car choices)
+                                       nil t nil nil default-name))
+           (selected-value (cdr (seq-find (lambda (choice)
+                                            (string= selection (car choice)))
+                                          choices))))
+      (unless selected-value
+        (user-error "Unknown value: %s" selection))
+      (when (and current-value (equal selected-value current-value))
+        (error "%s already %s" (or (map-elt option :name) config-id) selection))
+      (agent-shell--config-option-set-model-config
+       :config-id config-id
+       :value selected-value
+       :on-success on-success))))
 
 (defun agent-shell-set-session-config-option (&optional on-success)
   "Set a session config option.
@@ -12712,6 +12922,7 @@ Example output:
     ("m" "Cycle modes" agent-shell-cycle-session-mode :transient t)
     ("M" "Set mode" agent-shell-set-session-mode :transient t)
     ("v" "Set model" agent-shell-set-session-model :transient t)
+    ("f" "Set model config" agent-shell-set-session-model-config :transient t)
     ("t" "Set thought level" agent-shell-set-session-thought-level :transient t)
     ("o" "Set option" agent-shell-set-session-config-option :transient t)
     ("C" "Interrupt" agent-shell-interrupt :transient t)]

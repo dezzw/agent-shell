@@ -2254,7 +2254,7 @@ the category, the option is still returned."
                 ((id . "reasoning_effort") (name . "Effort") (category . "thought_level")
                  (type . "select") (currentValue . "low")
                  (options . [((value . "low") (name . "Low"))]))
-                ((id . "fast-mode") (name . "Speed") (category . "model_config")
+                ((id . "fast-mode") (name . "Speed")
                  (type . "select") (currentValue . "ultrafast")
                  (options . [((value . "off") (name . "Standard"))
                              ((value . "ultrafast") (name . "Ultrafast"))]))
@@ -2390,6 +2390,87 @@ OpenCode names its thought level option `effort', so the spec's
                    "effort"))
     (should (equal (map-elt (agent-shell--resolve-config-option state "model") :id)
                    "model"))))
+
+(ert-deftest agent-shell--model-config-options-uncategorized-fast-test ()
+  "Test uncategorized select `fast' is treated as model config.
+
+Cursor's parameterized picker advertises Fast as a sibling of model
+without a category; OpenCode does the same for its fast toggle."
+  (let ((state (agent-shell-tests--opencode-config-options-state)))
+    (should (equal (mapcar (lambda (option) (map-elt option :id))
+                           (agent-shell--model-config-options state))
+                   '("fast")))
+    (should (equal (agent-shell--model-config-current-name
+                    (car (agent-shell--model-config-options state)))
+                   "Off"))))
+
+(ert-deftest agent-shell--model-config-options-category-test ()
+  "Test category `model_config' options are collected for the header."
+  (let ((state (list (cons :config-options
+                           (agent-shell--normalize-config-options
+                            [((id . "model")
+                              (name . "Model")
+                              (category . "model")
+                              (type . "select")
+                              (currentValue . "composer-2.5")
+                              (options . [((value . "composer-2.5")
+                                           (name . "Composer 2.5"))]))
+                             ((id . "context_size")
+                              (name . "Context Size")
+                              (category . "model_config")
+                              (type . "select")
+                              (currentValue . "200k")
+                              (options . [((value . "200k") (name . "200K"))
+                                          ((value . "1m") (name . "1M"))]))
+                             ((id . "mode")
+                              (name . "Mode")
+                              (category . "mode")
+                              (type . "select")
+                              (currentValue . "ask")
+                              (options . [((value . "ask") (name . "Ask"))]))])))))
+    (should (equal (mapcar (lambda (option) (map-elt option :id))
+                           (agent-shell--model-config-options state))
+                   '("context_size")))
+    (should (equal (agent-shell--model-config-current-name
+                    (car (agent-shell--model-config-options state)))
+                   "200K"))))
+
+(ert-deftest agent-shell--model-config-options-no-double-count-fast-test ()
+  "Test categorized `fast' is not duplicated by the Cursor fallback."
+  (let ((state (list (cons :config-options
+                           (agent-shell--normalize-config-options
+                            [((id . "fast")
+                              (name . "Fast")
+                              (category . "model_config")
+                              (type . "select")
+                              (currentValue . "false")
+                              (options . [((value . "false") (name . "Off"))
+                                          ((value . "true") (name . "Fast"))]))])))))
+    (should (equal (mapcar (lambda (option) (map-elt option :id))
+                           (agent-shell--model-config-options state))
+                   '("fast")))))
+
+(ert-deftest agent-shell--model-config-options-ignores-categorized-non-model-config-fast-test ()
+  "Test `fast' with a non-model_config category is not promoted."
+  (let ((state (list (cons :config-options
+                           (agent-shell--normalize-config-options
+                            [((id . "fast")
+                              (name . "Fast")
+                              (category . "mode")
+                              (type . "select")
+                              (currentValue . "off")
+                              (options . [((value . "on") (name . "On"))
+                                          ((value . "off") (name . "Off"))]))])))))
+    (should-not (agent-shell--model-config-options state))))
+
+(ert-deftest agent-shell--model-config-header-segments-test ()
+  "Test header segments expose current model-config display names."
+  (let ((state (agent-shell-tests--opencode-config-options-state)))
+    (should (equal (agent-shell--model-config-header-segments state)
+                   '(((:id . "fast")
+                      (:name . "Fast mode")
+                      (:current-value . "off")
+                      (:current-name . "Off")))))))
 
 (ert-deftest agent-shell--default-config-option-values-test ()
   "Test `agent-shell--default-config-option-values'."
@@ -4187,7 +4268,8 @@ remaining subscribers nor propagate out of `agent-shell--emit-event'."
         (state (list (cons :buffer (current-buffer))
                      (cons :event-subscriptions nil)
                      (cons :sleep-token nil)))
-        (agent-shell-inhibit-system-sleep t))
+        (agent-shell-inhibit-system-sleep t)
+        (agent-shell--system-sleep-unavailable nil))
     (cl-letf (((symbol-function 'agent-shell--state)
                (lambda () state))
               ((symbol-function 'agent-shell-status)
@@ -4229,7 +4311,8 @@ remaining subscribers nor propagate out of `agent-shell--emit-event'."
         (state (list (cons :buffer (current-buffer))
                      (cons :event-subscriptions nil)
                      (cons :sleep-token nil)))
-        (agent-shell-inhibit-system-sleep t))
+        (agent-shell-inhibit-system-sleep t)
+        (agent-shell--system-sleep-unavailable nil))
     (cl-letf (((symbol-function 'agent-shell--state)
                (lambda () state))
               ((symbol-function 'agent-shell-status)
@@ -4252,6 +4335,7 @@ remaining subscribers nor propagate out of `agent-shell--emit-event'."
                      (cons :event-subscriptions nil)
                      (cons :sleep-token nil)))
         (agent-shell--system-sleep-load-attempted nil)
+        (agent-shell--system-sleep-unavailable nil)
         (agent-shell-inhibit-system-sleep nil))
     (cl-letf (((symbol-function 'agent-shell--state)
                (lambda () state))
@@ -4273,6 +4357,7 @@ remaining subscribers nor propagate out of `agent-shell--emit-event'."
                      (cons :event-subscriptions nil)
                      (cons :sleep-token nil)))
         (agent-shell--system-sleep-load-attempted nil)
+        (agent-shell--system-sleep-unavailable nil)
         (agent-shell-inhibit-system-sleep t))
     (cl-letf (((symbol-function 'agent-shell--state)
                (lambda () state))
@@ -4298,7 +4383,8 @@ remaining subscribers nor propagate out of `agent-shell--emit-event'."
         (state (list (cons :buffer (current-buffer))
                      (cons :event-subscriptions nil)
                      (cons :sleep-token nil)))
-        (agent-shell-inhibit-system-sleep t))
+        (agent-shell-inhibit-system-sleep t)
+        (agent-shell--system-sleep-unavailable nil))
     (cl-letf (((symbol-function 'agent-shell--state)
                (lambda () state))
               ((symbol-function 'agent-shell-status)
@@ -4345,6 +4431,72 @@ requires interactive authorization."
                         messages))
       (agent-shell--emit-event :event 'clean-up)
       (should (= unblock-calls 0)))))
+
+(ert-deftest agent-shell--sync-system-sleep-failed-block-is-not-retried-test ()
+  "Test a failed sleep block is not retried on later busy events."
+  (let ((attempts 0)
+        (messages nil)
+        (state (list (cons :buffer (current-buffer))
+                     (cons :event-subscriptions nil)
+                     (cons :sleep-token nil)))
+        (agent-shell-inhibit-system-sleep t)
+        (agent-shell--system-sleep-unavailable nil))
+    (cl-letf (((symbol-function 'agent-shell--state)
+               (lambda () state))
+              ((symbol-function 'agent-shell-status)
+               (lambda (&rest _) 'busy))
+              ((symbol-function 'system-sleep-block-sleep)
+               (lambda (&rest _)
+                 (setq attempts (1+ attempts))
+                 (error "D-Bus error: Permission denied")))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args)
+                 (push (apply #'format fmt args) messages))))
+      (agent-shell--emit-event :event 'input-submitted)
+      (agent-shell--emit-event :event 'tool-call-update)
+      (agent-shell--emit-event :event 'agent-message-chunk)
+      (should (= attempts 1))
+      (should-not (map-elt state :sleep-token))
+      (should agent-shell--system-sleep-unavailable)
+      (should (= (length messages) 1))
+      (should (string-match-p "Sleep inhibit unavailable" (car messages))))))
+
+(ert-deftest agent-shell--sync-system-sleep-nested-event-does-not-reenter-test ()
+  "Test events during a D-Bus wait do not issue a nested sleep block."
+  (let ((attempts 0)
+        (state (list (cons :buffer (current-buffer))
+                     (cons :event-subscriptions nil)
+                     (cons :sleep-token nil)))
+        (agent-shell-inhibit-system-sleep t)
+        (agent-shell--system-sleep-unavailable nil))
+    (cl-letf (((symbol-function 'agent-shell--state)
+               (lambda () state))
+              ((symbol-function 'agent-shell-status)
+               (lambda (&rest _) 'busy))
+              ((symbol-function 'system-sleep-block-sleep)
+               (lambda (&rest _)
+                 (setq attempts (1+ attempts))
+                 ;; Simulate ACP output arriving while waiting on D-Bus.
+                 (agent-shell--emit-event :event 'tool-call-update)
+                 '(token)))
+              ((symbol-function 'system-sleep-unblock-sleep) #'ignore))
+      (agent-shell--emit-event :event 'input-submitted)
+      (should (= attempts 1))
+      (should (equal (map-elt state :sleep-token) '(token)))
+      (should-not agent-shell--system-sleep-unavailable))))
+
+(ert-deftest agent-shell--system-sleep-error-text-test ()
+  "Test D-Bus error events are reduced to the D-Bus error name."
+  (should (equal (agent-shell--system-sleep-error-text
+                  '(dbus-error "Not a valid D-Bus event"
+                               (dbus-event :system 3 104 ":1.5" ":1.24" nil nil
+                                           "org.freedesktop.DBus.Error.AccessDenied"
+                                           (dbus-call-method-handler . "/org/freedesktop/login1")
+                                           (:string "Permission denied"))))
+                 "org.freedesktop.DBus.Error.AccessDenied"))
+  (should (equal (agent-shell--system-sleep-error-text
+                  '(error "something else"))
+                 "something else")))
 
 (ert-deftest agent-shell-subscribe-to-prompt-ready-test ()
   "Test subscribing to `prompt-ready' event."
