@@ -149,6 +149,51 @@
                    '((method . "session/request")
                      (params (foo . "bar")))))))
 
+(ert-deftest agent-shell-cursor--outgoing-request-decorator-test ()
+  "Test Cursor decorator advertises parameterized model picker on initialize."
+  (let ((request (acp-make-initialize-request :protocol-version 1)))
+    (setcdr (assq 'clientCapabilities (map-elt request :params))
+            (append (map-nested-elt request '(:params clientCapabilities))
+                    '((_meta (cursor . t)))))
+    (should (eq (agent-shell-cursor--outgoing-request-decorator
+                 `((:acp-request . ,request)))
+                request))
+    (should (equal (map-nested-elt request '(:params clientCapabilities _meta))
+                   '((cursor . t) (parameterizedModelPicker . t))))
+    (should (eq (agent-shell-cursor--outgoing-request-decorator
+                 `((:acp-request . ,request)))
+                request))
+    (should (equal (map-nested-elt request '(:params clientCapabilities _meta))
+                   '((cursor . t) (parameterizedModelPicker . t))))
+    (let ((other (acp-make-session-new-request :cwd "/tmp")))
+      (should-not (agent-shell-cursor--outgoing-request-decorator
+                   `((:state . nil) (:acp-request . ,other))))
+      (should-not (map-nested-elt other '(:params clientCapabilities))))))
+
+(ert-deftest agent-shell-cursor-make-client-decorator-test ()
+  "Test the Cursor decorator is installed once and runs before the user one."
+  (let ((agent-shell-cursor-acp-command '("cursor-agent" "acp"))
+        (agent-shell-cursor-authentication '(:none t))
+        (agent-shell-cursor-command nil)
+        (calls nil))
+    (with-temp-buffer
+      (setq-local agent-shell--state
+                  `((:outgoing-request-decorator
+                     . ,(lambda (request) (push 'user calls) request))))
+      (agent-shell-cursor-make-client :buffer (current-buffer))
+      (agent-shell-cursor-make-client :buffer (current-buffer))
+      (should (equal (remq t agent-shell-outgoing-request-decorator-functions)
+                     '(agent-shell-cursor--outgoing-request-decorator)))
+      (let ((request (acp-make-initialize-request :protocol-version 1)))
+        (agent-shell--decorate-outgoing-request
+         :shell-buffer (current-buffer)
+         :acp-request request)
+        (should (equal (map-nested-elt request
+                                       '(:params clientCapabilities _meta
+                                         parameterizedModelPicker))
+                       t))
+        (should (equal calls '(user)))))))
+
 (ert-deftest agent-shell--adapt-notification-cursor-integration-test ()
   "Test `agent-shell--adapt-notification' with Cursor config."
   (let* ((config (agent-shell-cursor-make-agent-config))

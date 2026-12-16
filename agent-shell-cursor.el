@@ -268,6 +268,37 @@ Examples:
           content))
   acp-notification)
 
+(defun agent-shell-cursor--outgoing-request-decorator (args)
+  "Advertise Cursor parameterized model picker support on ACP `initialize'.
+
+ARGS is an alist with :state and :acp-request, as received by
+`agent-shell-outgoing-request-decorator-functions'.  Cursor exposes
+separate model and fast config options (for example Composer 2.5 vs
+fast) only when the client sets
+`clientCapabilities._meta.parameterizedModelPicker'.  Those options are
+ordinary session config options afterwards.
+
+For example:
+
+  ((:method . \"initialize\")
+   (:params (clientCapabilities (fs (readTextFile . t)))))
+  => ((:method . \"initialize\")
+      (:params (clientCapabilities (fs (readTextFile . t))
+                                   (_meta (parameterizedModelPicker . t)))))
+
+Returns the request when it is an initialize request, otherwise nil."
+  (when-let* ((request (map-elt args :acp-request))
+              ((equal (map-elt request :method) "initialize"))
+              (capabilities (map-nested-elt request '(:params clientCapabilities))))
+    (unless (map-nested-elt capabilities '(_meta parameterizedModelPicker))
+      (let ((meta (append (map-elt capabilities '_meta)
+                          '((parameterizedModelPicker . t)))))
+        (if (assq '_meta capabilities)
+            (setcdr (assq '_meta capabilities) meta)
+          (setcdr (assq 'clientCapabilities (map-elt request :params))
+                  (append capabilities (list (cons '_meta meta)))))))
+    request))
+
 (defun agent-shell-cursor-make-agent-config ()
   "Create a Cursor agent configuration.
 
@@ -305,6 +336,10 @@ Returns an agent configuration alist using `agent-shell-make-agent-config'."
 Uses `agent-shell-cursor-authentication' for authentication configuration."
   (unless buffer
     (error "Missing required argument: :buffer"))
+  (with-current-buffer buffer
+    (add-hook 'agent-shell-outgoing-request-decorator-functions
+              #'agent-shell-cursor--outgoing-request-decorator
+              nil t))
   (when (and (boundp 'agent-shell-cursor-command) agent-shell-cursor-command)
     (user-error "Please migrate to use agent-shell-cursor-acp-command and eval (setq agent-shell-cursor-command nil)"))
   (agent-shell--make-acp-client :command (car agent-shell-cursor-acp-command)
